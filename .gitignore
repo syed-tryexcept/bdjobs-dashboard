@@ -1,0 +1,8 @@
+details_cache.jsonl
+sample_*.json
+*.xlsx
+*.csv
+token_url.txt
+.streamlit/secrets.toml
+__pycache__/
+.venv/
