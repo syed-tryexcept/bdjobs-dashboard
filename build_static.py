@@ -2,12 +2,12 @@
 GitHub Pages-e host kora jay (Python server lage na). Data snapshot hishabe HTML-er bhitor embed thake.
 
 Usage:
-  python build_static.py                          # cache + notun job (details shoho) ane
-  python build_static.py --cache ..\\details_cache.jsonl   # ager scraper-er cache use koro (onek druto)
-  python build_static.py --no-fetch               # shudhu cache-e ja ache, notun details ane na
+  python build_static.py --cache ..\\details_cache.jsonl   # local PC: ager scraper-er cache use kore
+  python build_static.py --reuse docs/index.html --cache ""  # GitHub Actions: ager data reuse, shudhu notun job-er details ane
+  python build_static.py --no-fetch               # notun job-er details tane na
 """
 import re, json, time, argparse, os
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import bdjobs_core as core
 
 TEMPLATE = r"""<!doctype html>
@@ -202,18 +202,43 @@ def short(v, n=300):
     return v[:n]
 
 
+SA, ED, EX, VA, CT, HD = 3, 4, 5, 7, 10, 11   # row-er column index
+
+
+def load_prev(path):
+    """Ager index.html-er bhitorer DATA = {...} ber kore (purono job-er data reuse korar jonno)."""
+    try:
+        txt = open(path, encoding="utf-8").read()
+        i = txt.index("const DATA = ") + len("const DATA = ")
+        data, _ = json.JSONDecoder().raw_decode(txt, i)
+        return data
+    except Exception:
+        return None
+
+
+def reusable(row):
+    if len(row) > HD:
+        return bool(row[HD])
+    return any(row[i] for i in (SA, ED, EX, VA))     # purono format (HD column nai)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", default="details_cache.jsonl", help="details cache file (ager scraper-er cache dile druto hoy)")
+    ap.add_argument("--cache", default="details_cache.jsonl", help="details cache file ('' dile disk cache lagbe na)")
+    ap.add_argument("--reuse", help="ager index.html - purono job-er data reuse kore, shudhu notun job-er details ane")
+    ap.add_argument("--rebuild-all", action="store_true", help="--reuse thakleo shob job-er details abar ane")
     ap.add_argument("--out", default=os.path.join("docs", "index.html"))
-    ap.add_argument("--no-fetch", action="store_true", help="notun job-er details tane na, shudhu cache use kore")
+    ap.add_argument("--no-fetch", action="store_true", help="notun job-er details tane na")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
 
-    client = core.Client(cache_file=a.cache)
+    client = core.Client(cache_file=a.cache or None)
     cats = client.categories()
     if not cats:
         raise SystemExit("Category list ana gelo na: " + client.last_error)
+
+    prev = load_prev(a.reuse) if a.reuse and not a.rebuild_all else None
+    prev_rows = {r[9]: r for r in prev["rows"]} if prev else {}
 
     jobs, cat_of = {}, {}
     for cid, name, _ in cats:
@@ -225,13 +250,15 @@ def main():
                 cat_of[jid].append(name)
     print("Unique jobs:", len(jobs))
 
-    missing = [j for j in jobs if j not in client.cache]
-    print(f"Details cache-e ache: {len(jobs) - len(missing)}, baki: {len(missing)}")
-    if missing and not a.no_fetch:
-        client.details(missing, a.workers, lambda d, t: print(f"  details {d}/{t}") if d % 100 == 0 else None)
+    # API down/block hole purono data mushe felbo na
+    if prev_rows and len(jobs) < 0.5 * len(prev_rows):
+        raise SystemExit(f"Shotorkota: mot {len(jobs)} job paoa gelo (ager {len(prev_rows)}). API-te shomossa, data bodlano holo na.")
 
-    details = {jid: client.cache.get(jid) for jid in jobs}
-    rows, _ = core.build_rows(jobs, cat_of, details)
+    need = [jid for jid in jobs if jid not in prev_rows or not reusable(prev_rows[jid])]
+    print(f"Purono data reuse: {len(jobs) - len(need)}, notun/details baki: {len(need)}")
+    todo = [j for j in need if j not in client.cache]
+    if todo and not a.no_fetch:
+        client.details(todo, a.workers, lambda d, t: print(f"  details {d}/{t}") if d % 100 == 0 else None)
 
     names = sorted({n for v in cat_of.values() for n in v}, key=str.lower)
     idx = {n: i for i, n in enumerate(names)}
@@ -240,14 +267,31 @@ def main():
         for n in v:
             counts[n] += 1
 
+    details = {jid: client.cache.get(jid) for jid in need}
+    new_rows, _ = core.build_rows({j: jobs[j] for j in need}, cat_of, details)
+    built = {}
+    for r in new_rows:
+        jid = r["Job ID"]
+        built[jid] = [short(r["Job Title"]), short(r["Company"]), short(r["Job Location"]), short(r["Salary"]),
+                      short(r["Education"]), short(r["Experience"]), short(r["Application Deadline"], 60),
+                      short(r["Vacancies"], 30), short(r["Job Nature"], 40), jid, [],
+                      1 if details.get(jid) else 0]
+
     out_rows = []
-    for r in rows:
-        out_rows.append([short(r["Job Title"]), short(r["Company"]), short(r["Job Location"]), short(r["Salary"]),
-                         short(r["Education"]), short(r["Experience"]), short(r["Application Deadline"], 60),
-                         short(r["Vacancies"], 30), short(r["Job Nature"], 40), r["Job ID"],
-                         sorted(idx[n] for n in cat_of[r["Job ID"]])])
-    data = {"updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "cats": [{"name": n, "n": counts[n]} for n in names], "rows": out_rows}
+    for jid in jobs:
+        row = list(built[jid]) if jid in built else list(prev_rows[jid])
+        if len(row) <= HD:
+            row.append(1)
+        row[CT] = sorted(idx[n] for n in cat_of[jid])
+        out_rows.append(row)
+
+    cat_list = [{"name": n, "n": counts[n]} for n in names]
+    if prev and prev.get("rows") == out_rows and prev.get("cats") == cat_list and os.path.exists(a.out):
+        print("No changes - index.html bodlano holo na.")
+        return
+
+    data = {"updated": datetime.now(timezone(timedelta(hours=6))).strftime("%Y-%m-%d %H:%M") + " (UTC+6)",
+            "cats": cat_list, "rows": out_rows}
     blob = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     blob = blob.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)

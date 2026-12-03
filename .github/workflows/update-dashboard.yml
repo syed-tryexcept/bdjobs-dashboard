@@ -1,0 +1,49 @@
+name: Update dashboard data
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"      # protita 6 ghonta por por (UTC). Bodlate chaile ekhane cron bodlao
+  workflow_dispatch:            # Actions tab theke manually "Run workflow" chaple-o chole
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: update-dashboard
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests openpyxl
+
+      - name: Build dashboard (shudhu notun job-er details ane)
+        run: python build_static.py --reuse docs/index.html --cache "" --workers 4
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git commit -m "Auto update job data"
+            git push
+          fi
+
+      - name: Trigger Pages build (safety)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds"
