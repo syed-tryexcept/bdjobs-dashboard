@@ -17,3 +17,14 @@ streamlit run app.py
 
 Note: shob category + details ek sathe nile onek somoy lage (~5,000+ request). Cloud-e prothome category list
 (details chhara) nao, filter kore tarpor dorkari job-er details nao.
+
+## GitHub Pages (static HTML, Python server lage na)
+Streamlit GitHub Pages-e chole na. Tai static version:
+```
+python build_static.py --cache ..\details_cache.jsonl
+git add docs/index.html build_static.py
+git commit -m "Update static dashboard"
+git push
+```
+Tarpor repo Settings -> Pages -> Deploy from a branch -> `main` / `/docs`.
+Data HTML-er bhitor snapshot hishabe embed thake; update korte `build_static.py` abar chalao ar push koro.
